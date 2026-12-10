@@ -8,7 +8,7 @@ import { readOfflineSnapshot } from '../lib/offlineCache.js';
  */
 
 const DB_NAME = 'kitabi-local';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const localEvents = new EventTarget();
 const channel = typeof BroadcastChannel !== 'undefined'
   ? new BroadcastChannel('kitabi-local-changes')
@@ -58,8 +58,23 @@ function openDatabase() {
       if (!db.objectStoreNames.contains('settings')) {
         db.createObjectStore('settings', { keyPath: 'key' });
       }
+      if (!db.objectStoreNames.contains('questions')) {
+        db.createObjectStore('questions', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('recordings')) {
+        const recordings = db.createObjectStore('recordings', { keyPath: 'id' });
+        recordings.createIndex('question_id', 'question_id');
+      }
     };
-    open.onsuccess = () => resolve(open.result);
+    open.onsuccess = () => {
+      const db = open.result;
+      // A newer tab upgrading the schema must not be blocked by this one.
+      db.onversionchange = () => {
+        db.close();
+        databasePromise = null;
+      };
+      resolve(db);
+    };
     open.onerror = () => reject(open.error || new Error('تعذّر فتح التخزين المحلي'));
     open.onblocked = () => reject(new Error('أغلق نوافذ كتابي القديمة ثم أعد المحاولة'));
   });
@@ -605,6 +620,119 @@ export async function deleteCountdown(id) {
   announce('countdowns');
 }
 
+/* ---------- الأسئلة الوجودية وتسجيلاتها الصوتية ---------- */
+
+/** الأسئلة بلا الصوت، الأحدث تعديلًا أولًا، مع عدد تسجيلات كل سؤال. */
+export async function listQuestions() {
+  await ready();
+  const db = await openDatabase();
+  const questions = await getAllRaw('questions');
+  const index = db.transaction('recordings').objectStore('recordings').index('question_id');
+  const counts = await Promise.all(questions.map((q) => requestResult(index.count(q.id))));
+  return questions
+    .map((q, i) => ({ ...q, recording_count: counts[i] }))
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+}
+
+export async function getQuestion(id) {
+  await ready();
+  return (await getRaw('questions', id)) ?? null;
+}
+
+export async function createQuestion(title = '') {
+  await ready();
+  const stamp = nowIso();
+  const question = { id: makeId(), title, body: '', created_at: stamp, updated_at: stamp };
+  await putRaw('questions', question);
+  announce('questions');
+  return question;
+}
+
+export async function updateQuestion(id, patch) {
+  await ready();
+  const current = await getRaw('questions', id);
+  if (!current) throw new Error('السؤال غير موجود');
+  const updated = { ...current, ...patch, id, created_at: current.created_at, updated_at: nowIso() };
+  await putRaw('questions', updated);
+  announce('questions');
+  return updated;
+}
+
+/** حذف نهائي للسؤال مع كل تسجيلاته. */
+export async function deleteQuestion(id) {
+  await ready();
+  const db = await openDatabase();
+  const tx = db.transaction(['questions', 'recordings'], 'readwrite');
+  tx.objectStore('questions').delete(id);
+  const recordings = tx.objectStore('recordings');
+  const keys = await requestResult(recordings.index('question_id').getAllKeys(id));
+  keys.forEach((key) => recordings.delete(key));
+  await transactionDone(tx);
+  announce('questions');
+  announce('recordings');
+}
+
+/** تسجيلات سؤال واحد، الأقدم أولًا. الصوت يُعاد كـ ArrayBuffer مع نوعه. */
+export async function listRecordings(questionId) {
+  await ready();
+  const rows = await getAllFromIndex('recordings', 'question_id', IDBKeyRange.only(questionId));
+  return rows.sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+/** الصوت يُخزَّن ArrayBuffer لا Blob: تخزين Blob في IndexedDB غير موثوق في Safari القديم. */
+export async function addRecording({ question_id, audio, mime, duration_ms, transcript = '' }) {
+  await ready();
+  const stamp = nowIso();
+  const recording = { id: makeId(), question_id, audio, mime, duration_ms, transcript, created_at: stamp };
+  const db = await openDatabase();
+  const tx = db.transaction(['recordings', 'questions'], 'readwrite');
+  tx.objectStore('recordings').put(recording);
+  const questions = tx.objectStore('questions');
+  const question = await requestResult(questions.get(question_id));
+  if (question) questions.put({ ...question, updated_at: stamp });
+  await transactionDone(tx);
+  announce('recordings');
+  announce('questions');
+  return recording;
+}
+
+export async function deleteRecording(id) {
+  await ready();
+  await deleteRaw('recordings', id);
+  announce('recordings');
+  announce('questions');
+}
+
+function bufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function base64ToBuffer(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
+}
+
+/** نسخة احتياطية كاملة: exportAll + الأسئلة وتسجيلاتها (الصوت base64). */
+export async function exportBackup() {
+  const base = await exportAll();
+  const [questions, recordings] = await Promise.all([getAllRaw('questions'), getAllRaw('recordings')]);
+  return {
+    ...base,
+    version: 3,
+    questions: questions.sort((a, b) => a.created_at.localeCompare(b.created_at)),
+    recordings: recordings
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map(({ audio, ...rest }) => ({ ...rest, audio_base64: bufferToBase64(audio) })),
+  };
+}
+
 export async function exportAll() {
   await ready();
   const [pages, blocks, countdowns] = await Promise.all([
@@ -623,31 +751,44 @@ export async function exportAll() {
   };
 }
 
+/**
+ * الإصدار 2 (قبل الأسئلة) يستبدل الصفحات والمهام والعدادات ويترك الأسئلة كما هي؛
+ * الإصدار 3 يستبدل الأسئلة وتسجيلاتها أيضًا.
+ */
 export async function importAll(backup) {
+  const withQuestions = backup?.version === 3;
   if (
     !backup ||
     backup.app !== 'kitabi' ||
-    backup.version !== 2 ||
+    ![2, 3].includes(backup.version) ||
     !Array.isArray(backup.pages) ||
     !Array.isArray(backup.blocks) ||
-    !Array.isArray(backup.countdowns)
+    !Array.isArray(backup.countdowns) ||
+    (withQuestions && (!Array.isArray(backup.questions) || !Array.isArray(backup.recordings)))
   ) {
     throw new Error('الملف ليس نسخة احتياطية صالحة من كتابي');
   }
+  // نفك ترميز الصوت قبل فتح المعاملة: معاملة IndexedDB تُغلق إن انتظرت عملًا طويلًا.
+  const recordings = withQuestions
+    ? backup.recordings.map(({ audio_base64: audio, ...rest }) => ({ ...rest, audio: base64ToBuffer(audio) }))
+    : [];
   await ready();
+  const stores = ['pages', 'blocks', 'countdowns', ...(withQuestions ? ['questions', 'recordings'] : [])];
   const db = await openDatabase();
-  const tx = db.transaction(['pages', 'blocks', 'countdowns'], 'readwrite');
-  for (const name of ['pages', 'blocks', 'countdowns']) tx.objectStore(name).clear();
+  const tx = db.transaction(stores, 'readwrite');
+  for (const name of stores) tx.objectStore(name).clear();
   backup.pages.forEach((page) => {
     const { blocks: _embeddedBlocks, ...cleanPage } = page;
     tx.objectStore('pages').put(cleanPage);
   });
   backup.blocks.forEach((block) => tx.objectStore('blocks').put(block));
   backup.countdowns.forEach((countdown) => tx.objectStore('countdowns').put(countdown));
+  if (withQuestions) {
+    backup.questions.forEach((question) => tx.objectStore('questions').put(question));
+    recordings.forEach((recording) => tx.objectStore('recordings').put(recording));
+  }
   await transactionDone(tx);
-  announce('pages');
-  announce('blocks');
-  announce('countdowns');
+  stores.forEach(announce);
 }
 
 /** إشعار محلي للشاشات والتبويبات الأخرى في المتصفح نفسه. */

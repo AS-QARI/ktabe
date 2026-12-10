@@ -15,6 +15,7 @@ import {
   TASK_STATUS_LABELS,
   trashBlock,
   onTablesChange,
+  createQuestion,
 } from '../data/storage';
 import {
   todayKey,
@@ -50,6 +51,7 @@ import {
   NoteIcon,
 } from '../components/ui/Icons';
 import DayTasks from '../components/tasks/DayTasks';
+import QuestionsPanel from '../components/questions/QuestionsPanel';
 import './screens.css';
 import './DayScreen.css';
 
@@ -350,6 +352,7 @@ export default function DayScreen({ dateKey, onDateChange, onOpenSettings }) {
   const [activePageId, setActivePageId] = useState(null);
   const [pendingOpenPageId, setPendingOpenPageId] = useState(null);
   const [notesScope, setNotesScope] = useState('day');
+  const [openQuestionId, setOpenQuestionId] = useState(null);
   const [dayView, setDayView] = useState(() =>
     localStorage.getItem('kitabi-day-view') === 'notes' ? 'notes' : 'tasks'
   );
@@ -526,8 +529,20 @@ export default function DayScreen({ dateKey, onDateChange, onOpenSettings }) {
     localStorage.setItem('kitabi-day-view', view);
     if (view === 'tasks') {
       setActivePageId(null);
+      setOpenQuestionId(null);
       setFocusedId(null);
       setFormatMenuOpen(false);
+    }
+  };
+
+  const questionOpen = dayView === 'notes' && notesScope === 'questions' && Boolean(openQuestionId);
+
+  const addQuestion = async () => {
+    try {
+      const question = await createQuestion();
+      setOpenQuestionId(question.id);
+    } catch (e) {
+      setError(e.message);
     }
   };
   // المثبّتة أولاً، والأحدث تثبيتاً أولاً داخلها، ثم بقية الترتيب.
@@ -1715,7 +1730,17 @@ export default function DayScreen({ dateKey, onDateChange, onOpenSettings }) {
           key={`${dateKey}-${dayView}-${page?.id ?? 'overview'}`}
           className={`paper flip-${flip}`}
         >
-          <header className={`paper-head${page && dayView === 'notes' ? ' note-open' : ''}${dayView === 'tasks' ? ' tasks-head' : ''}`}>
+          <header className={`paper-head${(page && dayView === 'notes') || questionOpen ? ' note-open' : ''}${dayView === 'tasks' ? ' tasks-head' : ''}`}>
+            {questionOpen && !page && (
+              <button
+                type="button"
+                className="note-back"
+                aria-label="العودة للأسئلة"
+                onClick={() => setOpenQuestionId(null)}
+              >
+                أسئلتي
+              </button>
+            )}
             {page && dayView === 'notes' && (
               <button
                 type="button"
@@ -1742,7 +1767,7 @@ export default function DayScreen({ dateKey, onDateChange, onOpenSettings }) {
                     onChange={(e) => savePagePatch({ title: e.target.value })}
                   />
                 ) : (
-                  <h1 className="notes-title">ملاحظات اليوم</h1>
+                  <h1 className="notes-title">{notesScope === 'questions' ? 'أسئلة وجودية' : 'ملاحظات اليوم'}</h1>
                 )}
               </div>
             )}
@@ -1750,8 +1775,8 @@ export default function DayScreen({ dateKey, onDateChange, onOpenSettings }) {
               <button
                 type="button"
                 className="note-add-head"
-                aria-label="ملاحظة جديدة"
-                onClick={addNotePage}
+                aria-label={notesScope === 'questions' && !page ? 'سؤال جديد' : 'ملاحظة جديدة'}
+                onClick={notesScope === 'questions' && !page ? addQuestion : addNotePage}
               >
                 +
               </button>
@@ -1767,7 +1792,7 @@ export default function DayScreen({ dateKey, onDateChange, onOpenSettings }) {
             )}
           </header>
 
-          {(!page || dayView === 'tasks') && (
+          {(!page || dayView === 'tasks') && !questionOpen && (
             <div className="day-view-switch" aria-label="محتوى يومي">
               <button
                 type="button"
@@ -1821,24 +1846,40 @@ export default function DayScreen({ dateKey, onDateChange, onOpenSettings }) {
 
           {pages !== null && !error && dayView === 'notes' && !page && (
             <section className="notes-list" aria-label="ملاحظات اليوم">
-              <div className="notes-scope-switch" aria-label="نطاق الملاحظات">
-                <button
-                  type="button"
-                  className={notesScope === 'day' ? 'active' : ''}
-                  onClick={() => setNotesScope('day')}
-                >
-                  اليوم
-                </button>
-                <button
-                  type="button"
-                  className={notesScope === 'all' ? 'active' : ''}
-                  onClick={() => setNotesScope('all')}
-                >
-                  كل الملاحظات
-                </button>
-              </div>
+              {!questionOpen && (
+                <div className="notes-scope-switch" aria-label="نطاق الملاحظات">
+                  <button
+                    type="button"
+                    className={notesScope === 'day' ? 'active' : ''}
+                    onClick={() => setNotesScope('day')}
+                  >
+                    اليوم
+                  </button>
+                  <button
+                    type="button"
+                    className={notesScope === 'all' ? 'active' : ''}
+                    onClick={() => setNotesScope('all')}
+                  >
+                    كل الملاحظات
+                  </button>
+                  <button
+                    type="button"
+                    className={notesScope === 'questions' ? 'active' : ''}
+                    onClick={() => setNotesScope('questions')}
+                  >
+                    أسئلة وجودية
+                  </button>
+                </div>
+              )}
 
-              {notesScope === 'all' && !allPagesLoaded ? (
+              {notesScope === 'questions' ? (
+                <QuestionsPanel
+                  openId={openQuestionId}
+                  onOpen={setOpenQuestionId}
+                  onClose={() => setOpenQuestionId(null)}
+                  onCreate={addQuestion}
+                />
+              ) : notesScope === 'all' && !allPagesLoaded ? (
                 <div className="inline-loading"><div className="spinner" /></div>
               ) : visibleNoteCards.length === 0 ? (
                 <button type="button" className="empty-note-card" onClick={addNotePage}>

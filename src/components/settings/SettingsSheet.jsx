@@ -3,7 +3,7 @@ import Modal from '../ui/Modal';
 import PrintView from './PrintView';
 import PdfExportOptions from './PdfExportOptions';
 import TrashSheet from './TrashSheet';
-import { changePin, exportAll, importAll } from '../../data/storage';
+import { changePin, exportAll, exportBackup, importAll } from '../../data/storage';
 import { clearUnlock } from '../../lib/session';
 import { downloadJson } from '../../utils/download';
 import { todayKey } from '../../utils/dates';
@@ -140,7 +140,7 @@ export default function SettingsSheet({ open, onClose }) {
   const exportJson = async () => {
     setBusy(true);
     try {
-      const data = await exportAll();
+      const data = await exportBackup();
       downloadJson(data, `kitabi-backup-${todayKey()}.json`);
     } catch {
       window.alert('تعذّر التصدير — تأكد من الاتصال');
@@ -172,7 +172,10 @@ export default function SettingsSheet({ open, onClose }) {
       window.alert('الملف ليس JSON صالحاً');
       return;
     }
-    const summary = `${backup.pages?.length ?? '؟'} صفحة، ${backup.blocks?.length ?? '؟'} سطر، ${backup.countdowns?.length ?? '؟'} عداد`;
+    const questionsPart = backup.version === 3
+      ? `، ${backup.questions?.length ?? '؟'} سؤال وجودي، ${backup.recordings?.length ?? '؟'} تسجيل صوتي`
+      : '';
+    const summary = `${backup.pages?.length ?? '؟'} صفحة، ${backup.blocks?.length ?? '؟'} سطر، ${backup.countdowns?.length ?? '؟'} عداد${questionsPart}`;
     if (
       !window.confirm(
         `سيتم استبدال كل بياناتك الحالية بمحتوى النسخة (${summary}).\nهذه العملية لا يمكن التراجع عنها. متابعة؟`
