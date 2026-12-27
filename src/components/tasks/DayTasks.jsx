@@ -2,8 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import TaskDetails from './TaskDetails';
 import Modal from '../ui/Modal';
-import { CheckIcon, PlusIcon, PinIcon, ChevronLeftIcon, TrashIcon, NoteIcon } from '../ui/Icons';
+import { CheckIcon, PlusIcon, PinIcon, ChevronLeftIcon, TrashIcon, NoteIcon, PostponedIcon } from '../ui/Icons';
+import { shiftDateKey, todayKey, relativeDayLabel } from '../../utils/dates';
 import './DayTasks.css';
+
+/** اليوم التالي لموعد المهمة؛ والمتأخرة (أو التي بلا موعد) تذهب لبكرة الفعلي. */
+function postponeTarget(task) {
+  const today = todayKey();
+  const base = task.due_date && task.due_date > today ? task.due_date : today;
+  return shiftDateKey(base, 1);
+}
 
 const DAILY_PHRASES = [
   { title: 'يوم جديد', text: 'اكتب أول مهمة، ودع الوضوح يقود يومك.' },
@@ -264,7 +272,7 @@ function ReorderableTaskList({ tasks, overdue = false, onToggle, onRename, onReo
   });
 }
 
-export default function DayTasks({ tasks, overdueTasks, pinnedTasks, onAdd, onToggle, onRename, onReorder, onDelete, onMoveToToday, onSaveDetails }) {
+export default function DayTasks({ tasks, overdueTasks, pinnedTasks, onAdd, onToggle, onRename, onReorder, onDelete, onMoveToToday, onPostpone, onSaveDetails }) {
   const [selectedTask, setSelectedTask] = useState(null);
   const [optionsTask, setOptionsTask] = useState(null);
   const [goalsOpen, setGoalsOpen] = useState(false);
@@ -374,6 +382,16 @@ export default function DayTasks({ tasks, overdueTasks, pinnedTasks, onAdd, onTo
               setSelectedTask(optionsTask);
               setOptionsTask(null);
             }}><NoteIcon size={18} />تفاصيل المهمة</button>
+            {onPostpone && !optionsTask.is_pinned && (() => {
+              const target = postponeTarget(optionsTask);
+              const tomorrow = target === shiftDateKey(todayKey(), 1);
+              return (
+                <button type="button" onClick={() => {
+                  onPostpone(optionsTask.id, target);
+                  setOptionsTask(null);
+                }}><PostponedIcon size={18} />{tomorrow ? 'تأجيل لبكرة' : `تأجيل إلى ${relativeDayLabel(target)}`}</button>
+              );
+            })()}
             <button type="button" className="day-task-delete-btn" onClick={() => {
               onDelete(optionsTask.id);
               setOptionsTask(null);

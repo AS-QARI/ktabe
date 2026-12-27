@@ -831,6 +831,20 @@ export default function DayScreen({ dateKey, onDateChange, onOpenSettings }) {
       .catch(() => { setSaveState('error'); load(); });
   };
 
+  const postponeDayTask = (id, dueDate) => {
+    const task = agendaTasks.find((item) => item.id === id);
+    if (!task) return;
+    markEdit();
+    navigator.vibrate?.(8);
+    updateDayTaskEverywhere(id, (item) => ({ ...item, due_date: dueDate, calendar_only: false }));
+    rescheduleTask(task, dueDate)
+      .then((updated) => {
+        updateDayTaskEverywhere(id, () => updated);
+        setSaveState('saved');
+      })
+      .catch(() => { setSaveState('error'); load(); });
+  };
+
   const moveOverdueToToday = (id) => {
     const task = agendaTasks.find((item) => item.id === id);
     if (!task) return;
@@ -1841,6 +1855,7 @@ export default function DayScreen({ dateKey, onDateChange, onOpenSettings }) {
               onReorder={reorderDayTasks}
               onDelete={deleteDayTask}
               onMoveToToday={moveOverdueToToday}
+              onPostpone={postponeDayTask}
             />
           )}
 
